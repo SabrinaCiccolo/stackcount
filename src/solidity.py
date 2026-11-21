@@ -1,5 +1,7 @@
-"""Per shape: occupancy ratio gamma, solidity s, hull packing fraction phi = gamma / s and hull aspect ratio A.
-  .venv/bin/python src/solidity.py data/synth_val/scenes_val --name val   -> results/shapes_val.csv
+"""Per shape: occupancy ratio gamma, solidity s, hull packing fraction phi = gamma / s and hull aspect ratio A; fit of
+phi(A) and count errors.
+  .venv/bin/python src/solidity.py table data/synth_part2/scenes_part2 --name part2   -> results/shapes_part2.csv
+  .venv/bin/python src/solidity.py fit --name part1                                   -> results/aspect_model.json
 """
 
 import argparse
@@ -8,6 +10,7 @@ import json
 import os
 
 import numpy as np
+from scipy.optimize import least_squares
 from scipy.spatial import ConvexHull
 
 RES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
@@ -67,9 +70,31 @@ def cmd_table(root, name):
     print(name, len(rows), "shapes")
 
 
+def phi_model(A, phi0, k, beta):
+    return np.minimum(phi0, k * A ** -beta)
+
+
+def load(name):
+    rows = [r for r in csv.DictReader(open(os.path.join(RES, f"shapes_{name}.csv"))) if r["success"] == "True"]
+    col = lambda key: np.array([float(r[key]) for r in rows])
+    return col("gamma"), col("solidity"), col("aspect")
+
+
+def cmd_fit(name):
+    g, s, A = load(name)
+    phi = g / s
+    res = lambda x: np.log(phi) - np.log(phi_model(A, np.exp(x[0]), np.exp(x[1]), x[2]))
+    f = least_squares(res, [np.log(0.53), np.log(0.53 * 3), 1.0])
+    out = dict(phi0=float(np.exp(f.x[0])), k=float(np.exp(f.x[1])), beta=float(f.x[2]), n=len(g),
+               rmse_log=float(np.sqrt(np.mean(res(f.x) ** 2))))
+    print(out)
+    json.dump(out, open(os.path.join(RES, "aspect_model.json"), "w"), indent=1)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("root")
+    ap.add_argument("cmd", choices=["table", "fit"])
+    ap.add_argument("root", nargs="?")
     ap.add_argument("--name", required=True)
     a = ap.parse_args()
-    cmd_table(a.root, a.name)
+    {"table": lambda: cmd_table(a.root, a.name), "fit": lambda: cmd_fit(a.name)}[a.cmd]()
