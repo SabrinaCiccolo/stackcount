@@ -2,6 +2,7 @@
 phi(A) and count errors.
   .venv/bin/python src/solidity.py table data/synth_part2/scenes_part2 --name part2   -> results/shapes_part2.csv
   .venv/bin/python src/solidity.py fit --name part1                                   -> results/aspect_model.json
+  .venv/bin/python src/solidity.py test --name part2 --c 0.509                        -> results/test_part2.json
 """
 
 import argparse
@@ -14,6 +15,7 @@ from scipy.optimize import least_squares
 from scipy.spatial import ConvexHull
 
 RES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
+RNG = np.random.default_rng(0)
 
 
 def mesh_volume(V, F):
@@ -91,10 +93,39 @@ def cmd_fit(name):
     json.dump(out, open(os.path.join(RES, "aspect_model.json"), "w"), indent=1)
 
 
+def boot(x, f, n=10_000):
+    return [float(v) for v in np.percentile([f(x[RNG.integers(0, len(x), len(x))]) for _ in range(n)], [2.5, 97.5])]
+
+
+def paired_boot(fn, n_items, n=10_000):
+    return [float(v) for v in np.percentile([fn(RNG.integers(0, n_items, n_items)) for _ in range(n)], [2.5, 97.5])]
+
+
+def cmd_test(name, c):
+    """gamma_hat = c * s (constant phi) and s * phi(A) (aspect model); count error |N_hat / N - 1| = |gamma_hat / gamma - 1|."""
+    g, s, A = load(name)
+    m = json.load(open(os.path.join(RES, "aspect_model.json")))
+    phi = g / s
+    cv = lambda x: float(x.std() / x.mean())
+    p90 = lambda x: float(np.percentile(x, 90))
+    est = {"constant": c * s, "aspect": s * phi_model(A, m["phi0"], m["k"], m["beta"])}
+    out = dict(n=len(g), cv_gamma=cv(g), cv_phi=cv(phi), cv_phi_ci=boot(phi, cv))
+    for k, e in est.items():
+        err = np.abs(e / g - 1)
+        out[k] = dict(mae_gamma=float(np.abs(e - g).mean()), cv_phi_over_phi_hat=cv(g / e),
+                      count_err_median=float(np.median(err)), count_err_p90=p90(err))
+    q2, q3 = np.abs(est["constant"] / g - 1), np.abs(est["aspect"] / g - 1)
+    out["p90_reduction_ci"] = paired_boot(lambda i: p90(q2[i]) - p90(q3[i]), len(g))
+    print(json.dumps(out, indent=1))
+    json.dump(out, open(os.path.join(RES, f"test_{name}.json"), "w"), indent=1)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["table", "fit"])
+    ap.add_argument("cmd", choices=["table", "fit", "test"])
     ap.add_argument("root", nargs="?")
     ap.add_argument("--name", required=True)
+    ap.add_argument("--c", type=float, default=0.509)
     a = ap.parse_args()
-    {"table": lambda: cmd_table(a.root, a.name), "fit": lambda: cmd_fit(a.name)}[a.cmd]()
+    {"table": lambda: cmd_table(a.root, a.name), "fit": lambda: cmd_fit(a.name),
+     "test": lambda: cmd_test(a.name, a.c)}[a.cmd]()
