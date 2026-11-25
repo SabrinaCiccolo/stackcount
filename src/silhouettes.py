@@ -1,6 +1,7 @@
 """Convex-hull volume and aspect ratio of one object from K silhouettes, without its mesh: the object rests on a table,
-K cameras look at it, and the silhouette cones are intersected.
-  .venv/bin/python src/silhouettes.py data/synth_val/scenes_val --name val   -> results/silhouettes_val.csv
+K cameras look at it, and the silhouette cones are intersected; then the count from images.
+  .venv/bin/python src/silhouettes.py run data/synth_part2/scenes_part2 --name part2   -> results/silhouettes_part2.csv
+  .venv/bin/python src/silhouettes.py test --name part2                                -> results/silhouettes_test_part2.json
 """
 
 import argparse
@@ -109,10 +110,38 @@ def cmd_run(root, name, jobs):
     print(out, len(rows))
 
 
+def cmd_test(name, b):
+    """Hull-volume and count errors per number of views K, against the count from the true hull (mesh)."""
+    sil = {x["scene"]: x for x in csv.DictReader(open(os.path.join(RES, f"silhouettes_{name}.csv")))}
+    sol = [x for x in csv.DictReader(open(os.path.join(RES, f"shapes_{name}.csv")))
+           if x["success"] == "True" and x["scene"] in sil]
+    p = json.load(open(os.path.join(RES, "aspect_model.json")))
+    phi_hat = lambda A: np.minimum(p["phi0"], p["k"] * A ** -p["beta"])
+    col = lambda rows, key: np.array([float(r[key]) for r in rows])
+    phi, A = col(sol, "phi"), col(sol, "aspect")
+    S = [sil[x["scene"]] for x in sol]
+    vh = col(S, "v_hull")
+    mesh = np.abs(phi_hat(A) / phi - 1)
+    rng = np.random.default_rng(0)
+    idx = rng.integers(0, len(sol), (10_000, len(sol)))
+    q = lambda x: [float(np.median(x)), float(np.quantile(x, .9))]
+    out = dict(n=len(sol), b=b, count_err_mesh=q(mesh), by_k={})
+    for k in KS:
+        v, Ah = col(S, f"v_hat_{k}") / b, col(S, f"a_hat_{k}")
+        img = np.abs(phi_hat(Ah) / phi * vh / v - 1)
+        d = np.quantile(img[idx], .9, axis=1) - np.quantile(mesh[idx], .9, axis=1)
+        out["by_k"][k] = dict(vol_err=q(np.abs(v / vh - 1)), count_err=q(img),
+                              p90_minus_mesh_ci=[float(np.quantile(d, .025)), float(np.quantile(d, .975))])
+    json.dump(out, open(os.path.join(RES, f"silhouettes_test_{name}.json"), "w"), indent=1)
+    print(json.dumps(out, indent=1))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("root")
+    ap.add_argument("cmd", choices=["run", "test"])
+    ap.add_argument("root", nargs="?")
     ap.add_argument("--name", required=True)
     ap.add_argument("--jobs", type=int, default=16)
+    ap.add_argument("--b", type=float, default=1.0755, help="median v_hat / v_hull on the validation shapes, K = 16")
     a = ap.parse_args()
-    cmd_run(a.root, a.name, a.jobs)
+    cmd_run(a.root, a.name, a.jobs) if a.cmd == "run" else cmd_test(a.name, a.b)
