@@ -1,0 +1,20 @@
+{
+ "scene": "00000004_0",
+ "n_objects": 567,
+ "batches": 21,
+ "finished": false,
+ "last_batch_settled": true,
+ "top_low": 0.47367998536138334,
+ "pour_seconds": 1879.9,
+ "n_contact_points": 7114,
+ "n_near_pairs": 2397,
+ "bullet_pen_max_mm": 2.9565930467176864,
+ "bullet_pen_median_mm": 0.13093924721873096,
+ "bullet_frac_negative": 0.38079842563958394,
+ "mesh_watertight": true,
+ "mesh_frac_intersect": 0.0008343763037129745,
+ "mesh_frac_deeper_tol": 0.0,
+ "mesh_depth_max_mm": 0.05878660255451834,
+ "mesh_depth_median_intersecting_mm": 0.033436564643338565,
+ "seconds": 1883.3
+}
