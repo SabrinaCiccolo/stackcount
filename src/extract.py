@@ -1,5 +1,5 @@
-"""Extract from a Stacks-3D-Synth archive the simulation results and the object mesh of every *_0 scene.
-Run: .venv/bin/python src/extract.py data/Stacks-3D-Synth-Val.tar.zst data/synth_val
+"""Extract from a Stacks-3D-Synth archive what the scripts use: per *_0 scene, the simulation results, the object mesh
+and the first image. Run: .venv/bin/python src/extract.py data/Stacks-3D-Synth-Val.tar.zst data/synth_val
 """
 
 import sys
@@ -16,7 +16,7 @@ with open(src, "rb") as f, tarfile.open(fileobj=zstandard.ZstdDecompressor().str
         if not m.isfile() or scene is None:
             continue
         rel = "/".join(parts[parts.index(scene) + 1:])
-        if rel in ("simulation_results.json", scene + ".npz"):
+        if rel in ("simulation_results.json", scene + ".npz", "images/RGB0000.jpg"):
             t.extract(m, dst, filter="data")
             n += 1
 print("extracted", n)
