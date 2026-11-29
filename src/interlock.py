@@ -1,7 +1,8 @@
-"""Interlocking: overlap counts of two copies of a shape over random relative poses (pair ratio R) and solver
-penetration in a re-poured pile.
+"""Interlocking: overlap counts of two copies of a shape over random relative poses (pair ratio R), solver
+penetration in a re-poured pile, and the report g vs R.
   .venv/bin/python src/interlock.py R <scene_dir...> --n 100000      -> results/pair_overlaps.csv (restartable)
   .venv/bin/python src/interlock.py pen <scene_dir>                  -> results/penetration_<scene>.json (30 min)
+  .venv/bin/python src/interlock.py report                           -> results/interlock.{csv,json}
 Overlaps use pybullet with the pours' collision files, so Bullet's 1 mm margin is included as in the pours.
 """
 
@@ -15,8 +16,10 @@ import zlib
 from multiprocessing import Pool
 
 import numpy as np
+import pandas as pd
 import pybullet as pb
 from scipy.spatial import ConvexHull
+from scipy.stats import spearmanr
 
 import pour as ps
 
@@ -199,13 +202,68 @@ def pb_matrix(o):
             [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
 
 
+def report():
+    d = pd.read_csv(os.path.join(RES, "pours.csv"))
+    p = d.pivot_table(index="scene", columns="cond", values="phi", aggfunc="mean")
+    t = pd.DataFrame({"phi_hull": p.hull, "phi_vhacd": p.vhacd})
+    t = t.join(d.groupby("scene")[["v_hull", "v_mesh", "n_parts"]].first())
+    t["convex"] = t.n_parts == 1
+    t["s"] = t.v_mesh / t.v_hull
+    t["g"] = t.phi_vhacd / t.phi_hull
+    gs = d.pivot_table(index="scene", columns=["seed", "cond"], values="phi")
+    t["g_seed_absdiff"] = (gs[0].vhacd / gs[0].hull - gs[1].vhacd / gs[1].hull).abs()
+    t["A"] = pd.read_csv(os.path.join(RES, "shapes_val.csv")).set_index("scene").aspect.reindex(t.index)
+    r = pd.read_csv(os.path.join(RES, "pair_overlaps.csv")).drop_duplicates(["scene", "chunk"])
+    r = r.sort_values(["scene", "chunk"])
+    t = t.join(r.groupby("scene")[["n", "n_hull", "n_dec"]].sum(), how="inner")
+    t["R"] = t.n_hull / t.n_dec
+    rng = np.random.default_rng(0)
+    for sc, gr in r[r.scene.isin(t.index)].groupby("scene"):   # Monte Carlo 95% interval of R: bootstrap over chunks
+        a = gr[["n_hull", "n_dec"]].to_numpy()
+        s = a[rng.integers(0, len(a), (2000, len(a)))].sum(1)
+        t.loc[sc, "R_lo"], t.loc[sc, "R_hi"] = np.percentile(s[:, 0] / s[:, 1], [2.5, 97.5])
+    for sc in t.index:
+        f = os.path.join(RES, f"penetration_{sc}.json")
+        if os.path.exists(f):
+            j = json.load(open(f))
+            for k in ("n_objects", "finished", "n_near_pairs", "bullet_pen_max_mm", "mesh_frac_intersect",
+                      "mesh_depth_max_mm"):
+                t.loc[sc, "pen_" + k] = j[k]
+    t.rename(columns={"n": "n_poses"}).to_csv(os.path.join(RES, "interlock.csv"), float_format="%.5g")
+
+    def rho(x, y, z=None, B=10_000):
+        """Spearman with bootstrap 95% CI over shapes; with z, the paired difference rho(x, y) - rho(z, y)."""
+        x, y, z = np.asarray(x, float), np.asarray(y, float), None if z is None else np.asarray(z, float)
+        rng = np.random.default_rng(1)
+        bs, bd = [], []
+        for _ in range(B):
+            i = rng.integers(0, len(x), len(x))
+            bs.append(spearmanr(x[i], y[i])[0])
+            if z is not None:
+                bd.append(bs[-1] - spearmanr(z[i], y[i])[0])
+        out = dict(n=len(x), rho=spearmanr(x, y)[0], ci=list(np.nanpercentile(bs, [2.5, 97.5])))
+        if z is not None:
+            out.update(diff=out["rho"] - spearmanr(z, y)[0], diff_ci=list(np.nanpercentile(bd, [2.5, 97.5])))
+        return out
+
+    nc, cv = t[~t.convex], t[t.convex]
+    res = dict(n_shapes=len(t), n_nonconvex=len(nc), g_convex_range=[cv.g.min(), cv.g.max()],
+               nonconvex_g_gt_1_05=int((nc.g > 1.05).sum()), nonconvex_g_gt_1_10=int((nc.g > 1.10).sum()),
+               g_max=t.g.max(), g_seed_absdiff_median=t.g_seed_absdiff.median())
+    for label, sub in (("nonconvex", nc), ("all", t)):
+        res[label] = {"R": rho(sub.R, sub.g, 1 - sub.s), "1-s": rho(1 - sub.s, sub.g), "A": rho(sub.A, sub.g)}
+    json.dump(res, open(os.path.join(RES, "interlock.json"), "w"), indent=1, default=float)
+    print(json.dumps(res, indent=1, default=float))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["R", "pen"])
+    ap.add_argument("cmd", choices=["R", "pen", "report"])
     ap.add_argument("dirs", nargs="*")
     ap.add_argument("--n", type=int, default=100_000)
     ap.add_argument("--chunk", type=int, default=1000)
     ap.add_argument("--jobs", type=int, default=28)
     ap.add_argument("--budget", type=float, default=1800)
     a = ap.parse_args()
-    {"R": lambda: run_r(a.dirs, a.n, a.jobs, a.chunk), "pen": lambda: pen(a.dirs[0], a.budget)}[a.cmd]()
+    {"R": lambda: run_r(a.dirs, a.n, a.jobs, a.chunk), "pen": lambda: pen(a.dirs[0], a.budget),
+     "report": report}[a.cmd]()
